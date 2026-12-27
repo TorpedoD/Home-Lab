@@ -2,9 +2,6 @@
 
 ### Building a private, connected home infrastructure from hardware already available
 
-**Status:** In progress  
-**Focus:** Cybersecurity · Infrastructure · Self-hosting · Local AI
-
 I started this project because I wanted secure access to my home systems while I was away and a better way to make use of computers we already had. I had an old Mac sitting around, so I turned it into an Ubuntu server and built a home lab around it. The goal was to connect storage, applications, networking, and compute into a system I could expand over time.
 
 Privacy and security shaped the design from the start. I wanted useful services to be accessible remotely while keeping their interfaces and administration protected. I also wanted a foundation for running AI locally and eventually integrating it with other services in my life.
