@@ -26,14 +26,23 @@ I designed and set up the infrastructure myself, including the physical connecti
 
 ```mermaid
 flowchart TD
-    Devices["Authorized devices"] --> Private["Tailscale private network"]
-    Private --> Access["Private HTTPS and access policies"]
-    Access --> Controller["Ubuntu controller"]
-    Controller --> Services["Self-hosted applications"]
-    Services --> NAS["NAS storage"]
-    Services --> Compute["Local AI compute node"]
-    Home["Home network devices"] --> Router["Home router and DHCP"]
-    Router --> DNS["AdGuard Home on controller"]
+    Remote["Authorized remote devices"] --> Tailnet["Tailscale private access"]
+    Tailnet --> Entry["Private service endpoints"]
+    subgraph Controller["Ubuntu controller"]
+      Entry --> Apps["Immich · Jellyfin · Homarr · Kuma"]
+      Entry --> WebUI["Open WebUI"]
+      DNS["AdGuard Home"]
+    end
+    Apps -->|"Media via NFS"| NAS["NAS storage"]
+    WebUI -->|"Private AI connection"| AI["Ollama compute node"]
+    Local["Home devices"] --> Router["Home router"]
+    Router -->|"DNS queries"| DNS
+    classDef access fill:#dbeafe,stroke:#2563eb,color:#172554
+    classDef app fill:#dcfce7,stroke:#15803d,color:#14532d
+    classDef data fill:#fef3c7,stroke:#b45309,color:#451a03
+    class Remote,Tailnet,Entry,Local,Router access
+    class Apps,WebUI,DNS app
+    class NAS,AI data
 ```
 
 The existing router remains the network gateway and DHCP server. The controller hosts applications and provides private entry points. The NAS stores media and shares UPS status, while the compute node handles local AI inference.
@@ -57,11 +66,24 @@ The main problem I wanted to solve was how to reach home services while away wit
 
 ```mermaid
 flowchart TD
-    Device["Authorized device"] --> Network["Tailscale network"]
-    Network --> Policy["Service access policy"]
-    Policy --> HTTPS["Private HTTPS endpoint"]
-    HTTPS --> Backend["Loopback-bound application"]
-    Backend --> Data["Application data or storage"]
+    Remote["Remote device"] --> VPN["Tailscale authentication"]
+    VPN --> Policy{"Access policy"}
+    Policy -->|"Permitted"| HTTPS["Private HTTPS endpoint"]
+    Policy -->|"Not permitted"| Denied["Access denied"]
+    HTTPS --> Photos["Immich backend"]
+    HTTPS --> Dashboard["Dashboard backend"]
+    HTTPS --> AI["AI chat backend"]
+    SSH["Administrator"] --> Keys["SSH public-key authentication"]
+    Keys --> Host["Ubuntu controller"]
+    Host --> Firewall["UFW and service bindings"]
+    classDef access fill:#dbeafe,stroke:#2563eb,color:#172554
+    classDef protect fill:#ede9fe,stroke:#7c3aed,color:#2e1065
+    classDef service fill:#dcfce7,stroke:#15803d,color:#14532d
+    classDef denied fill:#fee2e2,stroke:#b91c1c,color:#450a0a
+    class Remote,SSH access
+    class VPN,Policy,HTTPS,Keys,Firewall protect
+    class Photos,Dashboard,AI,Host service
+    class Denied denied
 ```
 
 This design gives services distinct private entry points and reduces direct exposure of their backend ports. Application accounts and permissions remain important alongside network access controls.
@@ -76,13 +98,26 @@ I connected the NAS to the controller through NFS. This allows applications on t
 
 ```mermaid
 flowchart TD
-    Immich["Immich"] --> Library["Managed photo library"]
-    Immich --> Archive["Existing photo archive"]
-    Jellyfin["Jellyfin"] --> Media["Media share"]
-    Library --> NAS["NAS storage"]
-    Archive --> NAS
-    Media --> NAS
-    Immich --> Database["Controller database"]
+    subgraph Controller["Controller"]
+      Immich["Immich"]
+      Jellyfin["Jellyfin"]
+      DB[("Immich database")]
+      Config[("Jellyfin configuration")]
+      Immich --> DB
+      Jellyfin --> Config
+    end
+    subgraph Storage["NAS shares"]
+      Library[("Managed photo library")]
+      Archive[("Photo archive")]
+      Movies[("Media share")]
+    end
+    Immich -->|"NFS read and write"| Library
+    Immich -->|"NFS read only"| Archive
+    Jellyfin -->|"NFS read only"| Movies
+    classDef app fill:#dcfce7,stroke:#15803d,color:#14532d
+    classDef data fill:#fef3c7,stroke:#b45309,color:#451a03
+    class Immich,Jellyfin app
+    class DB,Config,Library,Archive,Movies data
 ```
 
 | Service | Storage choice | Reasoning |
@@ -101,11 +136,19 @@ I wanted to run AI using compute we already had available and make that capabili
 
 ```mermaid
 flowchart TD
-    User["Authorized user"] --> WebUI["Open WebUI on controller"]
-    WebUI --> Private["Private HTTPS connection"]
-    Private --> Proxy["Local Caddy proxy"]
-    Proxy --> Ollama["Ollama on compute node"]
-    Ollama --> Model["Local model inference"]
+    User["Authorized user"] --> UI["Open WebUI"]
+    UI -->|"Private HTTPS"| Serve["Tailscale Serve"]
+    subgraph Compute["AI compute node"]
+      Serve --> Proxy["Caddy on loopback"]
+      Proxy -->|"Host header adjusted"| Ollama["Ollama on loopback"]
+      Ollama --> Models[("Local models")]
+    end
+    classDef access fill:#dbeafe,stroke:#2563eb,color:#172554
+    classDef app fill:#dcfce7,stroke:#15803d,color:#14532d
+    classDef data fill:#fef3c7,stroke:#b45309,color:#451a03
+    class User,Serve access
+    class UI,Proxy,Ollama app
+    class Models data
 ```
 
 Ollama listens locally on the compute node. A local Caddy proxy handles a host-header compatibility issue encountered when connecting through Tailscale Serve. The controller reaches that endpoint over private HTTPS. I tested the complete chat path and received a model response through Open WebUI.
@@ -132,13 +175,23 @@ Power protection was part of the infrastructure design because an unexpected out
 
 ```mermaid
 flowchart TD
-    UPS["UPS"] -->|"USB status"| NAS["NAS UPS server"]
-    NAS -->|"Network telemetry"| Controller["Controller UPS client"]
-    NAS -->|"Network telemetry"| Compute["Compute UPS client"]
-    Controller --> Timer["Outage timer and status check"]
-    Compute --> Timer
-    Timer --> Shutdown["Configured shutdown request"]
-    NAS --> Safe["Configured NAS Safe Mode"]
+    UPS["UPS on battery"] -->|"USB telemetry"| NAS["NAS UPS server"]
+    NAS -->|"Network status"| Clients["Controller and compute clients"]
+    Clients --> Timer["Start outage timer"]
+    Timer --> Returned{"Power restored before expiry?"}
+    Returned -->|"Yes"| Cancel["Cancel timer"]
+    Returned -->|"No"| Check["Recheck UPS status"]
+    Check -->|"Still on battery"| Shutdown["Request client shutdown"]
+    Check -->|"Online or status unavailable"| Skip["Skip early shutdown"]
+    NAS -->|"Configured later"| Safe["NAS Safe Mode"]
+    classDef power fill:#fef3c7,stroke:#b45309,color:#451a03
+    classDef process fill:#dbeafe,stroke:#2563eb,color:#172554
+    classDef result fill:#dcfce7,stroke:#15803d,color:#14532d
+    classDef caution fill:#fee2e2,stroke:#b91c1c,color:#450a0a
+    class UPS,NAS power
+    class Clients,Timer,Returned,Check process
+    class Cancel,Skip result
+    class Shutdown,Safe caution
 ```
 
 | Design choice | Purpose |
